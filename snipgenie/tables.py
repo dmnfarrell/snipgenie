@@ -1222,7 +1222,7 @@ class DistMatrixTableModel(DataFrameModel):
         cmap = plt.cm.Blues
         lut = cmap(df.to_numpy().flatten())
         lut = {i:cmap(i) for i in df.to_numpy().flatten()}
-        self.colors = df.applymap(lambda x: lut[x])
+        self.colors = df.map(lambda x: lut[x])
         #print (self.colors)
         return
 

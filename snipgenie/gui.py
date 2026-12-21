@@ -882,10 +882,12 @@ class App(QMainWindow):
         if len(df)>0:
             new = pd.concat([df,new],sort=False).reset_index(drop=True)
             new = new.drop_duplicates('filename1')
-        #check for duplicates using entire table
+
+        #check for duplicates using entire table so we tell the user
         self.check_duplicates()
         self.fastq_table.setDataFrame(new)
         self.fastq_table.resizeColumns()
+        print (f'added {len(new)-len(df)} samples')
 
         app.write_samples(new[['sample']], self.outputdir)
         self.fastq_table.refresh()
@@ -914,8 +916,14 @@ class App(QMainWindow):
     def check_duplicates(self):
         """Check for duplicates"""
 
+        print ('checking duplicates..')
         df = self.fastq_table.model.df
-        df['dup'] = df.duplicated(subset='sample')
+        #df['dup'] = df.duplicated(subset='sample')
+        duplicate_rows = df[df.duplicated(subset='sample', keep=False)]
+        if len(duplicate_rows)>0:
+            print (duplicate_rows['sample'])
+        else:
+            print ('no duplicates found while loading')
         self.fastq_table.refresh()
         return
 
@@ -1204,7 +1212,7 @@ class App(QMainWindow):
             gff_file = None
 
         samples = self.fastq_table.model.df
-        print ('Calling with %s samples' % len(samples))
+        print ('Variant calling for %s samples' % len(samples))
         self.results['vcf_file'] = app.variant_calling(samples, self.ref_genome, path,
                                     threads=threads,
                                     overwrite=overwrite, filters=filters,
@@ -1267,18 +1275,23 @@ class App(QMainWindow):
 
         self.opts.applyOptions()
         kwds = self.opts.kwds
-        vcf_file = self.results['vcf_file']
-        print('Making SNP alignment')
+        vcf_file = os.path.join(self.outputdir,'snps.vcf.gz')
+        if not os.path.exists(vcf_file):
+            print ('no vcf file found. run variant calling first.')
+            return
+        print('Making SNP alignment..')
         uninformative_sites = kwds['uninformative_sites']
         result, smat = tools.core_alignment_from_vcf(vcf_file, uninformative_sites)
-        #print (result)
         outfasta = os.path.join(self.outputdir, 'core.fa')
         SeqIO.write(result, outfasta, 'fasta')
         smat.to_csv(os.path.join(self.outputdir,'core.txt'), sep=' ')
+        print ('Wrote core alignment')
         from Bio import AlignIO
+        print ('Getting distance matrix..')
         aln = AlignIO.read(outfasta, 'fasta')
         snp_dist = tools.snp_dist_matrix(aln)
         snp_dist.to_csv(self.dist_matrix, sep=',')
+        print ('done')
         return
 
     def missing_sites(self, progress_callback=None):

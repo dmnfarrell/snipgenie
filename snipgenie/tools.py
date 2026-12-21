@@ -48,7 +48,7 @@ def get_cmd(cmd):
     """Get windows version of a command if required"""
 
     if getattr(sys, 'frozen', False):
-        cmd = resource_path('bin\%s.exe' %cmd)
+        cmd = resource_path('bin\\%s.exe' %cmd)
     elif platform.system() == 'Windows':
         cmd = os.path.join(bin_path, '%s.exe' %cmd)
     return cmd
@@ -271,7 +271,55 @@ def snp_dist_matrix(aln, threads=4):
     m = pd.DataFrame(matrix, index=names, columns=names)
     return m
 
-def update_snp_dist_matrix(aln, snpdist=None):
+def snp_dist_matrix_fast(aln, ignore_ambiguous=True):
+    """
+    Vectorized SNP distance matrix from a Biopython alignment.
+    Counts positions where two sequences have different valid bases (A, C, G, T).
+    """
+    names = [rec.id for rec in aln]
+    num_seqs = len(aln)
+
+    if num_seqs == 0:
+        return pd.DataFrame()
+
+    # Convert alignment to a 2D uint8 byte matrix: shape (num_seqs, aln_len)
+    arr = np.array([list(str(rec.seq).encode("ascii")) for rec in aln], dtype=np.uint8)
+
+    # Normalize lowercase ASCII ('a'-'z', 97-122) to uppercase ('A'-'Z', 65-90)
+    lower_mask = (arr >= 97) & (arr <= 122)
+    arr[lower_mask] -= 32
+
+    # Drop columns that are identical across all sequences
+    if arr.shape[1] > 0:
+        varying_cols = np.any(arr != arr[0:1, :], axis=0)
+        arr = arr[:, varying_cols]
+
+    matrix = np.zeros((num_seqs, num_seqs), dtype=np.int64)
+
+    if arr.shape[1] == 0 or num_seqs < 2:
+        return pd.DataFrame(matrix, index=names, columns=names)
+
+    # Precompute valid AGTC mask once across the entire alignment
+    valid_codes = np.frombuffer(b"ACGT", dtype=np.uint8)
+    valid_all = np.isin(arr, valid_codes) if ignore_ambiguous else None
+
+    for i in range(num_seqs - 1):
+        seq_i = arr[i]
+        others = arr[i + 1 :]
+        diff = seq_i != others
+
+        if ignore_ambiguous:
+            valid_pair = valid_all[i][None, :] & valid_all[i + 1 :]
+            counts = np.sum(diff & valid_pair, axis=1)
+        else:
+            counts = np.sum(diff, axis=1)
+
+        matrix[i, i + 1 :] = counts
+        matrix[i + 1 :, i] = counts
+
+    return pd.DataFrame(matrix, index=names, columns=names)
+
+'''def update_snp_dist_matrix(aln, snpdist=None):
     """
     Compute a new SNP distance matrix given an updated
     alignment and previous matrix. The alignment should contain
@@ -312,7 +360,7 @@ def update_snp_dist_matrix(aln, snpdist=None):
 
     #print (matrix[matrix.ref.isnull()])
     matrix = matrix.astype(int)
-    return matrix
+    return matrix'''
 
 def alignment_from_snps(df):
     """MultipleSeqAlignment object from core snps"""
@@ -589,26 +637,44 @@ def get_blast_results(filename):
     return res
 
 def local_blast(database, query, output=None, maxseqs=100, evalue=0.001,
-                    compress=False, cmd='blastn', threads=4, show_cmd=False, **kwargs):
+                compress=False, cmd="blastn", threads=4, show_cmd=False, **kwargs):
     """Blast a local database.
     Args:
         database: local blast db name
-        query: sequences to query, list of strings or Bio.SeqRecords
+        query: path to query FASTA file
     Returns:
-        pandas dataframe with top blast results
+        Path to the BLAST output file
     """
+    if output is None:
+        output = os.path.splitext(query)[0] + "_blast.txt"
 
-    if output == None:
-        output = os.path.splitext(query)[0]+'_blast.txt'
-    from Bio.Blast.Applications import NcbiblastnCommandline
-    outfmt = '"6 qseqid sseqid qseq sseq pident qcovs length mismatch gapopen qstart qend sstart send evalue bitscore stitle"'
-    cline = NcbiblastnCommandline(query=query, cmd=cmd, task='blastn', db=database,
-                                 max_target_seqs=maxseqs,
-                                 outfmt=outfmt, out=output,
-                                 evalue=evalue, num_threads=threads, **kwargs)
-    if show_cmd == True:
-        print (cline)
-    stdout, stderr = cline()
+    outfmt = "6 qseqid sseqid qseq sseq pident qcovs length mismatch gapopen qstart qend sstart send evalue bitscore stitle"
+
+    command = [
+        cmd,
+        "-query", str(query),
+        "-task", "blastn",
+        "-db", str(database),
+        "-max_target_seqs", str(maxseqs),
+        "-outfmt", outfmt,
+        "-out", str(output),
+        "-evalue", str(evalue),
+        "-num_threads", str(threads),
+    ]
+
+    # Forward any extra keyword args as -key value flags
+    for key, value in kwargs.items():
+        flag = f"-{key.lstrip('-')}"
+        if isinstance(value, bool):
+            if value:
+                command.append(flag)
+        else:
+            command.extend([flag, str(value)])
+
+    if show_cmd:
+        print(" ".join(command))
+
+    result = subprocess.run(command, capture_output=True, text=True, check=True)
     return output
 
 def remote_blast(db, query, maxseqs=50, evalue=0.001, **kwargs):

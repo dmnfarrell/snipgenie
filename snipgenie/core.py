@@ -22,7 +22,7 @@
 
 import sys,os,subprocess,glob,re
 import time, datetime
-import platform
+import platform, resource
 
 if 'Windows' in platform.platform():
     defaultfont = 'Arial'
@@ -34,8 +34,25 @@ defaults = {
             'TIMEFORMAT' :'%m/%d/%Y',
             'PLOTSTYLE' : 'bmh',
             'ICONSIZE' : 20,
-            'DPI' : 100,         
+            'DPI' : 100,
          }
 #populate current class variable
 for k in defaults:
     vars()[k] = defaults[k]
+
+def set_nofile_soft(target_soft: int) -> tuple[int, int]:
+    """Set nofile limit on linux for bcftools."""
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard == resource.RLIM_INFINITY:
+        new_soft = target_soft
+    else:
+        new_soft = min(target_soft, hard)
+
+    if new_soft > soft:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (new_soft, hard))
+
+    return resource.getrlimit(resource.RLIMIT_NOFILE)
+
+current_soft, current_hard = set_nofile_soft(65536)
+#print(f"Python RLIMIT_NOFILE: soft={current_soft}, hard={current_hard}")
